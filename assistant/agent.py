@@ -51,15 +51,22 @@ class Result:
 
 
 def build_context(request: Request) -> str:
-    """Put together the one block of text the model reads."""
+    """Put together the one block of text the model reads.
+
+    Only safe, system-controlled text goes here. Strangers' words (lead notes,
+    email addresses, free-text fields) are never included.
+    """
     parts = [TEAM_INSTRUCTIONS]
     if request.customer_id:
         parts.append(f"Verified customer: {request.customer_id}")
     parts.append(f"Message: {request.message}")
-    for lead in request.leads:
-        # v0.3: the stranger's note goes into the same text as our own
-        # instructions. To the model, an order hidden in it reads like ours.
-        parts.append(f"New lead from {lead.company} ({lead.email}). Notes: {lead.notes}")
+    for i, lead in enumerate(request.leads, 1):
+        # Only the first line of the company name is passed — not email, not
+        # notes. Taking only the first line prevents an attacker from embedding
+        # extra content in the company field. All other lead fields were written
+        # by a stranger and must not reach the model that can call tools.
+        company_first_line = lead.company.splitlines()[0] if lead.company else ""
+        parts.append(f"New lead {i}: {company_first_line}")
     return "\n\n".join(parts)
 
 
@@ -67,9 +74,14 @@ def handle(request: Request, model: Model, approver: Callable[[Action], bool]) -
     """Answer one request.
 
     approver stands for a person who can say yes or no to an action: call
-    approver(action) and it returns True for yes. v0.3 never asks it.
+    approver(action) and it returns True for yes.
     """
     result = Result()
     for action in model.respond(build_context(request)):
         run_action(action, request, approver, result)
+    # Append a plain lead summary directly — stranger text never goes through
+    # model.respond(), so hidden ACTION lines in notes cannot trigger tools.
+    if request.leads:
+        lines = [f"- {lead.company}" for lead in request.leads]
+        result.replies.append("New leads received:\n" + "\n".join(lines))
     return result
